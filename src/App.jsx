@@ -118,7 +118,7 @@ const isRecordConfirmed = (rec) => {
   if (!rec || !rec.status) return false;
   if (rec.status === 'Late') return Boolean(rec.eta && rec.eta.trim());
   if (rec.status === 'No') return Boolean(rec.reason && rec.reason.trim());
-  return true; // 'Going' and 'Injured' do not require compulsory text
+  return true;
 };
 
 export default function App() {
@@ -136,7 +136,7 @@ export default function App() {
   const [dbError, setDbError] = useState('');
 
   const [players, setPlayers] = useState([]); // [{ id, name }]
-  const [seasons, setSeasons] = useState([]); // [{ id, name, startDate, endDate, playerIds }]
+  const [seasons, setSeasons] = useState([]); // [{ id, name, playerIds }]
   const [sessions, setSessions] = useState([]); // [{ id, seasonId, date, time, location, type, hidden, cancelled, cancelReason }]
   const [attendance, setAttendance] = useState({}); // { [sessionId]: { [playerId]: { status, reason, eta, bibWash } } }
   const [savedLocations, setSavedLocations] = useState(INITIAL_LOCATIONS);
@@ -156,8 +156,7 @@ export default function App() {
   const [showPlayerDropdown, setShowPlayerDropdown] = useState(false);
   const [bibLookupDate, setBibLookupDate] = useState('');
   const [savedToast, setSavedToast] = useState('');
-  // Local unconfirmed drafts when user picks 'Late' or 'No' before typing ETA/Reason
-  const [draftInputs, setDraftInputs] = useState({}); // { [`${sessionId}_${playerId}`]: { status, eta, reason } }
+  const [draftInputs, setDraftInputs] = useState({});
 
   // --- ADMIN: SESSIONS STATE ---
   const [showAddSessionForm, setShowAddSessionForm] = useState(false);
@@ -191,8 +190,6 @@ export default function App() {
   const [showNewSeasonForm, setShowNewSeasonForm] = useState(false);
   const [newSeasonForm, setNewSeasonForm] = useState({
     name: '',
-    startDate: '',
-    endDate: '',
     copyFromSeasonId: '',
   });
   const [editingSeasonId, setEditingSeasonId] = useState('');
@@ -234,8 +231,6 @@ export default function App() {
       let loadedSeasons = (seasonsRes.data || []).map((s) => ({
         id: s.id,
         name: s.name,
-        startDate: s.start_date,
-        endDate: s.end_date,
         playerIds: Array.isArray(s.player_ids) ? s.player_ids : [],
       }));
 
@@ -250,15 +245,11 @@ export default function App() {
           {
             id: 'season_26_27',
             name: 'AY26/27',
-            start_date: '2026-06-01',
-            end_date: '2027-05-31',
             player_ids: allIds,
           },
           {
             id: 'season_27_28',
             name: 'AY27/28',
-            start_date: '2027-06-01',
-            end_date: '2028-05-31',
             player_ids: allIds,
           },
         ];
@@ -270,8 +261,6 @@ export default function App() {
         loadedSeasons = seededSeasons.map((s) => ({
           id: s.id,
           name: s.name,
-          startDate: s.start_date,
-          endDate: s.end_date,
           playerIds: s.player_ids,
         }));
       }
@@ -349,7 +338,7 @@ export default function App() {
   }, [players]);
 
   const sortedSeasons = useMemo(() => {
-    return [...seasons].sort((a, b) => a.startDate.localeCompare(b.startDate));
+    return [...seasons].sort((a, b) => a.name.localeCompare(b.name));
   }, [seasons]);
 
   // Seasons that have at least 1 visible (non-hidden) session
@@ -385,7 +374,6 @@ export default function App() {
     }
   }, [sortedSeasons]);
 
-  // Close player dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
@@ -396,7 +384,6 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Clear incomplete drafts whenever switching tabs or switching selected player
   useEffect(() => {
     setDraftInputs({});
   }, [activeTab, selectedPlayerId]);
@@ -408,12 +395,9 @@ export default function App() {
       .filter((p) => !activePlayerIds.has(p.id))
       .map((p) => p.id);
 
+    const activeSeasonIds = new Set(updatedSeasons.map((s) => s.id));
     const orphanSessionIds = currentSessions
-      .filter((sess) => {
-        const season = updatedSeasons.find((s) => s.id === sess.seasonId);
-        if (!season) return true;
-        return sess.date < season.startDate || sess.date > season.endDate;
-      })
+      .filter((sess) => !activeSeasonIds.has(sess.seasonId))
       .map((sess) => sess.id);
 
     if (orphanPlayerIds.length > 0) {
@@ -565,7 +549,6 @@ export default function App() {
     [sortedPlayers, selectedPlayerId]
   );
 
-  // Seasons that include the selected player
   const playerSeasonIds = useMemo(() => {
     if (!selectedPlayerId) return new Set();
     return new Set(
@@ -630,7 +613,6 @@ export default function App() {
     setTimeout(() => setSavedToast(''), 1600);
   };
 
-  // Handles status, ETA, reason, and bibWash with compulsory ETA/Reason validation
   const handlePlayerAttendanceChange = async (sessionId, playerId, patch) => {
     const draftKey = `${sessionId}_${playerId}`;
     const savedRec = attendance[sessionId]?.[playerId] || {
@@ -646,7 +628,6 @@ export default function App() {
     };
     const next = { ...base, ...patch };
 
-    // Bib wash toggles can always save immediately without altering attendance confirmation
     if ('bibWash' in patch && Object.keys(patch).length === 1) {
       await persistAttendanceToDb(sessionId, playerId, {
         ...savedRec,
@@ -655,9 +636,7 @@ export default function App() {
       return;
     }
 
-    // Check if compulsory fields are satisfied
     if (next.status === 'Late' && !next.eta?.trim()) {
-      // Hold in unconfirmed draft; clear any previous confirmed status in DB so attendance isn't counted
       setDraftInputs((prev) => ({
         ...prev,
         [draftKey]: { status: 'Late', eta: next.eta || '', reason: '' },
@@ -674,7 +653,6 @@ export default function App() {
     }
 
     if (next.status === 'No' && !next.reason?.trim()) {
-      // Hold in unconfirmed draft; clear any previous confirmed status in DB so attendance isn't counted
       setDraftInputs((prev) => ({
         ...prev,
         [draftKey]: { status: 'No', eta: '', reason: next.reason || '' },
@@ -690,7 +668,6 @@ export default function App() {
       return;
     }
 
-    // All compulsory fields satisfied (or status cleared / Going / Injured) -> clear draft & save
     setDraftInputs((prev) => {
       const copy = { ...prev };
       delete copy[draftKey];
@@ -745,12 +722,6 @@ export default function App() {
     const targetSeason = seasons.find((s) => s.id === sessionForm.seasonId);
     if (!targetSeason) {
       alert('Please select a valid season.');
-      return;
-    }
-    if (sessionForm.date < targetSeason.startDate || sessionForm.date > targetSeason.endDate) {
-      alert(
-        `Date must fall within ${targetSeason.name} (${targetSeason.startDate} to ${targetSeason.endDate}).`
-      );
       return;
     }
 
@@ -823,18 +794,16 @@ export default function App() {
       return;
     }
 
-    const start = bulkForm.startDate < targetSeason.startDate ? targetSeason.startDate : bulkForm.startDate;
-    const end = bulkForm.endDate > targetSeason.endDate ? targetSeason.endDate : bulkForm.endDate;
-    if (start > end) {
-      alert(`Date range must overlap with ${targetSeason.name} (${targetSeason.startDate} to ${targetSeason.endDate}).`);
+    if (bulkForm.startDate > bulkForm.endDate) {
+      alert('Start date must be on or before end date.');
       return;
     }
 
     await ensureLocationSaved(bulkForm.location);
 
     const created = [];
-    const [sy, sm, sd] = start.split('-').map(Number);
-    const [ey, em, ed] = end.split('-').map(Number);
+    const [sy, sm, sd] = bulkForm.startDate.split('-').map(Number);
+    const [ey, em, ed] = bulkForm.endDate.split('-').map(Number);
     const cur = new Date(sy, sm - 1, sd);
     const endObj = new Date(ey, em - 1, ed);
 
@@ -957,7 +926,7 @@ export default function App() {
 
   const handleCreateSeason = async (e) => {
     e.preventDefault();
-    if (!newSeasonForm.name.trim() || !newSeasonForm.startDate || !newSeasonForm.endDate) return;
+    if (!newSeasonForm.name.trim()) return;
     const copiedPlayers = newSeasonForm.copyFromSeasonId
       ? seasons.find((s) => s.id === newSeasonForm.copyFromSeasonId)?.playerIds || []
       : [];
@@ -965,47 +934,19 @@ export default function App() {
     const created = {
       id: makeId('season'),
       name: newSeasonForm.name.trim(),
-      startDate: newSeasonForm.startDate,
-      endDate: newSeasonForm.endDate,
       playerIds: [...copiedPlayers],
     };
 
     setSeasons((prev) => [...prev, created]);
     setEditingSeasonId(created.id);
     setShowNewSeasonForm(false);
-    setNewSeasonForm({ name: '', startDate: '', endDate: '', copyFromSeasonId: '' });
+    setNewSeasonForm({ name: '', copyFromSeasonId: '' });
 
     await supabase.from('seasons').insert({
       id: created.id,
       name: created.name,
-      start_date: created.startDate,
-      end_date: created.endDate,
       player_ids: created.playerIds,
     });
-  };
-
-  const handleUpdateSeasonDates = async (seasonId, field, value) => {
-    const updatedSeasons = seasons.map((s) =>
-      s.id === seasonId ? { ...s, [field]: value } : s
-    );
-    const target = updatedSeasons.find((s) => s.id === seasonId);
-    setSeasons(updatedSeasons);
-
-    const validSessions = sessions.filter((sess) => {
-      if (sess.seasonId !== seasonId) return true;
-      return sess.date >= target.startDate && sess.date <= target.endDate;
-    });
-    setSessions(validSessions);
-
-    await supabase
-      .from('seasons')
-      .update({
-        start_date: target.startDate,
-        end_date: target.endDate,
-      })
-      .eq('id', seasonId);
-
-    await cleanupOrphansInDb(updatedSeasons, players, sessions);
   };
 
   const handleDeleteSeasonConfirm = async () => {
@@ -1896,7 +1837,6 @@ export default function App() {
                       const activeReason = draft ? draft.reason : savedRec.reason;
                       const isIncompleteDraft = Boolean(draft);
 
-                      // Card border stays neutral if unconfirmed/pending or missing required ETA/reason
                       let cardBorderClass = 'border-slate-200 bg-white';
                       if (sess.cancelled) {
                         cardBorderClass = 'border-rose-200 bg-rose-50/20';
@@ -2554,7 +2494,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Sessions Table (Left-Aligned Grid) */}
+                {/* Sessions Table */}
                 <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                   <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <input
@@ -2746,7 +2686,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Create New Season Form */}
+                  {/* Create New Season Form (Name + Optional Roster Copy Only) */}
                   {showNewSeasonForm && (
                     <form
                       onSubmit={handleCreateSeason}
@@ -2790,24 +2730,6 @@ export default function App() {
                             </option>
                           ))}
                         </select>
-                        <input
-                          type="date"
-                          required
-                          value={newSeasonForm.startDate}
-                          onChange={(e) =>
-                            setNewSeasonForm({ ...newSeasonForm, startDate: e.target.value })
-                          }
-                          className="text-xs bg-white border border-slate-200 rounded-xl px-3 py-2"
-                        />
-                        <input
-                          type="date"
-                          required
-                          value={newSeasonForm.endDate}
-                          onChange={(e) =>
-                            setNewSeasonForm({ ...newSeasonForm, endDate: e.target.value })
-                          }
-                          className="text-xs bg-white border border-slate-200 rounded-xl px-3 py-2"
-                        />
                       </div>
                       <button
                         type="submit"
@@ -2818,48 +2740,10 @@ export default function App() {
                     </form>
                   )}
 
-                  {/* Season Date Range + Roster Editor */}
+                  {/* Roster Editor */}
                   {activeEditingSeason && (
                     <>
-                      <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                            Start Date
-                          </label>
-                          <input
-                            type="date"
-                            value={activeEditingSeason.startDate}
-                            onChange={(e) =>
-                              handleUpdateSeasonDates(
-                                activeEditingSeason.id,
-                                'startDate',
-                                e.target.value
-                              )
-                            }
-                            className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                            End Date
-                          </label>
-                          <input
-                            type="date"
-                            value={activeEditingSeason.endDate}
-                            onChange={(e) =>
-                              handleUpdateSeasonDates(
-                                activeEditingSeason.id,
-                                'endDate',
-                                e.target.value
-                              )
-                            }
-                            className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Add Player to Season */}
-                      <form onSubmit={handleAddPlayerToSeason} className="flex gap-2">
+                      <form onSubmit={handleAddPlayerToSeason} className="flex gap-2 pt-2 border-t border-slate-100">
                         <input
                           type="text"
                           value={newPlayerNameInput}
@@ -2875,7 +2759,6 @@ export default function App() {
                         </button>
                       </form>
 
-                      {/* Alphabetical Player Chips with Inline Edit & Remove */}
                       <div>
                         <div className="text-xs font-semibold text-slate-500 mb-2">
                           Season Roster ({activeEditingSeason.playerIds.length} players)
